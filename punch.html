@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>幻影武者：戰鬥數值版</title>
+    <style>
+        body { margin: 0; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; font-family: 'Microsoft JhengHei', sans-serif; }
+        #ui-layer { position: absolute; top: 20px; width: 900px; display: flex; justify-content: space-between; align-items: center; z-index: 10; }
+        .hp-container { width: 300px; height: 20px; background: rgba(255,255,255,0.2); border: 2px solid #fff; border-radius: 10px; overflow: hidden; }
+        .hp-bar { height: 100%; width: 100%; transition: width 0.3s; }
+        #p1-hp { background: linear-gradient(90deg, #00f2fe, #4facfe); }
+        #p2-hp { background: linear-gradient(90deg, #f093fb, #f5576c); }
+        #level-info { text-align: center; color: #fff; }
+        #level-name { font-size: 22px; font-weight: bold; color: #ffda44; margin: 0; }
+        #canvas-container { position: relative; border: 5px solid #444; border-radius: 8px; }
+        #overlay-msg { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: white; font-size: 50px; font-weight: 900; text-shadow: 0 0 20px #000; text-align: center; pointer-events: none; white-space: nowrap; z-index: 100; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div>
+            <div id="p1-score-label" style="color: #4facfe; font-weight: bold;">P1 勝場: 0</div>
+            <div class="hp-container"><div id="p1-hp" class="hp-bar"></div></div>
+        </div>
+        <div id="level-info">
+            <p id="level-name">載入中...</p>
+            <div style="font-size: 14px;">[R] 重新開始</div>
+        </div>
+        <div style="text-align: right;">
+            <div id="p2-score-label" style="color: #f5576c; font-weight: bold;">P2 勝場: 0</div>
+            <div class="hp-container"><div id="p2-hp" class="hp-bar" style="float: right;"></div></div>
+        </div>
+    </div>
+
+    <div id="canvas-container">
+        <div id="overlay-msg"></div>
+        <canvas id="gameCanvas"></canvas>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const msgBox = document.getElementById('overlay-msg');
+    
+    canvas.width = 1000;
+    canvas.height = 500;
+
+    const levels = [
+        { name: "第一關：翡翠竹林", bg: "#1a2a1a", floor: "#2d4a2d", gravity: 0.7, hazard: 0 },
+        { name: "第二關：熔岩深淵", bg: "#2d0a00", floor: "#ff4500", gravity: 0.7, hazard: 0.15 }, // 降低傷害係數
+        { name: "第三關：月影之巔", bg: "#0f0c29", floor: "#444", gravity: 0.25, hazard: 0 }
+    ];
+    
+    let currentLevel = 0;
+    let p1Wins = 0;
+    let p2Wins = 0;
+    let gameOver = false;
+    let transitioning = false;
+    let damageTexts = []; // 存儲飄浮數字
+
+    class Fighter {
+        constructor({ x, y, color, controls, flip, hpId }) {
+            this.initialPos = { x, y };
+            this.pos = { x, y };
+            this.vel = { x: 0, y: 0 };
+            this.width = 50;
+            this.height = 100;
+            this.color = color;
+            this.hp = 100;
+            this.hpId = hpId;
+            this.controls = controls;
+            this.isAttacking = false;
+            this.flip = flip;
+            this.isGrounded = false;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.translate(this.pos.x + this.width / 2, this.pos.y);
+            if (this.flip === -1) ctx.scale(-1, 1);
+            
+            ctx.fillStyle = "#333"; 
+            ctx.beginPath(); ctx.arc(0, 15, 12, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = this.color; 
+            ctx.fillRect(-15, 30, 30, 45);
+            ctx.fillStyle = "#222"; 
+            ctx.fillRect(-12, 75, 10, 25); ctx.fillRect(2, 75, 10, 25);
+            
+            ctx.strokeStyle = "white"; ctx.lineWidth = 4;
+            ctx.beginPath();
+            if (this.isAttacking) {
+                ctx.moveTo(15, 45); ctx.lineTo(50, 45);
+                ctx.shadowBlur = 10; ctx.shadowColor = "white"; ctx.stroke();
+            } else {
+                ctx.moveTo(15, 45); ctx.lineTo(25, 65); ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        takeDamage(amount) {
+            this.hp -= amount;
+            // 產生傷害數字
+            damageTexts.push({
+                x: this.pos.x + Math.random() * 40,
+                y: this.pos.y,
+                value: Math.ceil(amount * 10) / 10,
+                life: 1.0 // 透明度
+            });
+        }
+
+        update() {
+            const lv = levels[currentLevel];
+            this.vel.y += lv.gravity;
+            this.pos.x += this.vel.x;
+            this.pos.y += this.vel.y;
+
+            if (this.pos.y + this.height >= canvas.height - 40) {
+                this.pos.y = canvas.height - 40 - this.height;
+                this.vel.y = 0;
+                this.isGrounded = true;
+                // 修正熔岩傷害頻率
+                if (lv.hazard > 0 && !transitioning && !gameOver) {
+                    if (Math.random() < 0.1) this.takeDamage(lv.hazard); 
+                }
+            } else {
+                this.isGrounded = false;
+            }
+
+            if (this.pos.x < 0) this.pos.x = 0;
+            if (this.pos.x + this.width > canvas.width) this.pos.x = canvas.width - this.width;
+
+            this.draw();
+            document.getElementById(this.hpId).style.width = Math.max(0, this.hp) + "%";
+        }
+
+        resetPos() {
+            this.hp = 100;
+            this.pos = { ...this.initialPos };
+            this.vel = { x: 0, y: 0 };
+        }
+    }
+
+    const p1 = new Fighter({ x: 150, y: 100, color: '#00f2fe', flip: 1, hpId: 'p1-hp', controls: { left: 'a', right: 'd', up: 'w', attack: ' ' } });
+    const p2 = new Fighter({ x: 800, y: 100, color: '#f5576c', flip: -1, hpId: 'p2-hp', controls: { left: 'arrowleft', right: 'arrowright', up: 'arrowup', attack: 'enter' } });
+
+    const keys = {};
+    window.onkeydown = (e) => {
+        const k = e.key.toLowerCase();
+        keys[k] = true;
+        if (gameOver && k === 'r') restartGame();
+    };
+    window.onkeyup = (e) => keys[e.key.toLowerCase()] = false;
+
+    function checkHit(a, b) {
+        if (transitioning || gameOver) return;
+        if (a.isAttacking && Math.abs((a.pos.x + (a.flip * 35)) - b.pos.x) < 60 && Math.abs(a.pos.y - b.pos.y) < 80) {
+            b.takeDamage(10);
+            b.vel.x = a.flip * 15;
+            a.isAttacking = false;
+        }
+    }
+
+    function initRound() {
+        transitioning = true;
+        p1.resetPos();
+        p2.resetPos();
+        damageTexts = [];
+        document.getElementById('level-name').innerText = levels[currentLevel].name;
+        document.getElementById('p1-score-label').innerText = `P1 勝場: ${p1Wins}`;
+        document.getElementById('p2-score-label').innerText = `P2 勝場: ${p2Wins}`;
+        
+        msgBox.innerHTML = `<div>${levels[currentLevel].name}</div><div style='font-size:30px'>ROUND START</div>`;
+        setTimeout(() => {
+            msgBox.innerText = "FIGHT!";
+            setTimeout(() => { msgBox.innerText = ""; transitioning = false; }, 800);
+        }, 1500);
+    }
+
+    function restartGame() {
+        p1Wins = 0; p2Wins = 0; currentLevel = 0; gameOver = false;
+        initRound();
+        requestAnimationFrame(mainLoop);
+    }
+
+    function drawDamageTexts() {
+        for (let i = damageTexts.length - 1; i >= 0; i--) {
+            let t = damageTexts[i];
+            ctx.fillStyle = `rgba(255, 0, 0, ${t.life})`;
+            ctx.font = "bold 20px Arial";
+            ctx.fillText("-" + t.value, t.x, t.y);
+            t.y -= 1; // 向上飄
+            t.life -= 0.02; // 逐漸消失
+            if (t.life <= 0) damageTexts.splice(i, 1);
+        }
+    }
+
+    function mainLoop() {
+        if (gameOver) return;
+
+        ctx.fillStyle = levels[currentLevel].bg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = levels[currentLevel].floor;
+        ctx.fillRect(0, canvas.height - 40, canvas.width, 40);
+
+        if (!transitioning) {
+            p1.vel.x = 0;
+            if (keys['a']) { p1.vel.x = -7; p1.flip = -1; }
+            if (keys['d']) { p1.vel.x = 7; p1.flip = 1; }
+            if (keys['w'] && p1.isGrounded) p1.vel.y = -16;
+            p1.isAttacking = keys[' '];
+
+            p2.vel.x = 0;
+            if (keys['arrowleft']) { p2.vel.x = -7; p2.flip = -1; }
+            if (keys['arrowright']) { p2.vel.x = 7; p2.flip = 1; }
+            if (keys['arrowup'] && p2.isGrounded) p2.vel.y = -16;
+            p2.isAttacking = keys['enter'];
+
+            checkHit(p1, p2);
+            checkHit(p2, p1);
+        }
+
+        p1.update();
+        p2.update();
+        drawDamageTexts();
+
+        if ((p1.hp <= 0 || p2.hp <= 0) && !transitioning) {
+            transitioning = true;
+            if (p1.hp > 0) p1Wins++; else p2Wins++;
+
+            if (p1Wins === 2 || p2Wins === 2) {
+                gameOver = true;
+                const winner = p1Wins === 2 ? "PLAYER 1" : "PLAYER 2";
+                msgBox.innerHTML = `<div>${winner} 最終獲勝！</div><div style="font-size:24px; color:#aaa; margin-top:10px;">按下 R 鍵重新開始</div>`;
+            } else {
+                currentLevel++;
+                setTimeout(initRound, 1000);
+            }
+        }
+
+        if (!gameOver) requestAnimationFrame(mainLoop);
+    }
+
+    initRound();
+    mainLoop();
+</script>
+</body>
+</html>
